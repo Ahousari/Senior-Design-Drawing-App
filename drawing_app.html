@@ -145,8 +145,23 @@
     grid-row: 2;
     display: flex;
     justify-content: center;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 16px;
     padding: 4px 12px 16px;
   }
+  .icing-colors { display: flex; gap: 6px; }
+  .icing-color {
+    display: flex; align-items: center; gap: 4px; padding: 3px;
+    background: var(--surface); border: 1px solid #dddde5; border-radius: 12px;
+  }
+  .icing-color:has(button[aria-pressed="true"]) { border-color: #5c5cdb; }
+  .icing-color button {
+    border: 0; border-radius: 8px; padding: 7px 9px; background: transparent;
+    color: var(--ink); font: inherit; font-size: 13px; cursor: pointer;
+  }
+  .icing-color button[aria-pressed="true"] { background: #ededff; color: #34348f; }
+  .icing-color input { width: 30px; height: 30px; padding: 2px; border: 0; background: transparent; cursor: pointer; }
   #submit {
     height: 52px;
     min-width: min(260px, 80vw);
@@ -366,6 +381,16 @@
   </main>
 
   <footer class="bottombar">
+    <div class="icing-colors" role="group" aria-label="Icing colors in print order">
+      <div class="icing-color">
+        <button type="button" data-ink="0" aria-pressed="true">Color 1</button>
+        <input type="color" data-ink-color="0" value="#17171a" aria-label="Choose icing color 1">
+      </div>
+      <div class="icing-color">
+        <button type="button" data-ink="1" aria-pressed="false">Color 2</button>
+        <input type="color" data-ink-color="1" value="#e5484d" aria-label="Choose icing color 2">
+      </div>
+    </div>
     <button id="submit" disabled>Submit design</button>
   </footer>
 </div>
@@ -373,7 +398,7 @@
 <dialog class="submit-dialog" id="submitDialog" aria-labelledby="submitDialogTitle">
   <form class="submit-form" id="submitForm">
     <h2 id="submitDialogTitle">Position on circular canvas</h2>
-    <p>Choose how the design should be centered and scaled.</p>
+    <p>Choose how the design should be centered and scaled. If you used both colors, they will print in order on the same cookie.</p>
     <div class="placement-options" role="radiogroup" aria-label="Circular canvas placement">
       <label class="placement-option">
         <input type="radio" name="placement" value="artwork_center" checked>
@@ -417,7 +442,6 @@ const MAX_SVG_CHARS = 200000;   // must match the limit in the database
 const SVG_STROKE_WIDTH = 1.6667;
 const DISPLAY_STROKE_WIDTH = 2.6667;
 
-const COLORS = ["#17171a", "#e5484d", "#f76b15", "#ffc53d", "#30a46c", "#3e63dd", "#8e4ec6", "#d6409f"];
 const ERASER_RADIUS = { s: 6.6667, m: 16.6667, l: 40 };
 const TEXT_HEIGHT = { s: 20, m: 33.3333, l: 53.3333 };
 
@@ -663,11 +687,14 @@ let tool = "pencil";
 let shapeKey = "ellipse";
 let eraserSize = "m";
 let textSize = "m";
-let penColor = COLORS[0];
+const inkButtons = [...document.querySelectorAll("[data-ink]")];
+const inkInputs = [...document.querySelectorAll("[data-ink-color]")];
+let inkPass = 0;
 let fontFamily = "Print";
 
 // Everything drawn lives in `strokes`, on the fixed canvas coordinate grid:
 //   pencil line / shape piece:  { c, p: [{x, y}, ...], gid, frame }
+// The c field stores the icing pass index, with its display color set by the picker.
 //   text:                       { kind: "text", gid, text, font, c, size, x, y, sx, sy, rotation, flipX, flipY, frame }
 //   (x, y) is the center of the text box and sx / sy are how much the user has stretched it.
 // Pieces that share a gid move, scale and rotate together. `frame` is the group's box:
@@ -981,11 +1008,11 @@ function shapeIcon(key) {
 }
 
 function buildShape(key, a, b) {
-  if (key === "line") return [{ c: penColor, p: densify([a, b], 1) }];
+  if (key === "line") return [{ c: inkPass, p: densify([a, b], 1) }];
   const x0 = Math.min(a.x, b.x), y0 = Math.min(a.y, b.y);
   const w = Math.abs(a.x - b.x), h = Math.abs(a.y - b.y);
   const paths = key === "tigerpaw" ? TIGER_PAW_PATHS : [unitShape(key)];
-  return paths.map((path) => ({ c: penColor, p: densify(path.map(([u, v]) => ({ x: x0 + u * w, y: y0 + v * h })), 1) }));
+  return paths.map((path) => ({ c: inkPass, p: densify(path.map(([u, v]) => ({ x: x0 + u * w, y: y0 + v * h })), 1) }));
 }
 
 // ============================================================
@@ -1268,11 +1295,20 @@ function resizeCanvas() {
 function drawStroke(s) {
   if (!s.p.length) return;
   const scale = canvas.width / CANVAS_UNITS;
-  ctx.strokeStyle = s.c;
+  const color = inkInputs[s.c].value;
   ctx.beginPath();
   ctx.moveTo(s.p[0].x * scale, s.p[0].y * scale);
   if (s.p.length === 1) ctx.lineTo(s.p[0].x * scale + 0.0333 * scale, s.p[0].y * scale);
   for (let i = 1; i < s.p.length; i++) ctx.lineTo(s.p[i].x * scale, s.p[i].y * scale);
+  const rgb = parseInt(color.slice(1), 16);
+  if (Math.min(rgb >> 16, (rgb >> 8) & 255, rgb & 255) > 210) {
+    ctx.save();
+    ctx.strokeStyle = "#777782";
+    ctx.lineWidth += 2 * dpr;
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.strokeStyle = color;
   ctx.stroke();
 }
 
@@ -1705,7 +1741,7 @@ canvas.addEventListener("pointerdown", (e) => {
   try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* synthetic events */ }
 
   if (tool === "select") beginSelect(p);
-  else if (tool === "pencil") currentStroke = { c: penColor, p: [p] };
+  else if (tool === "pencil") currentStroke = { c: inkPass, p: [p] };
   else if (tool === "eraser") { hover = p; eraseLast = p; eraseChanged = eraseSegment(p, p); }
   else if (tool === "shape" || tool === "line") shapeDrag = { a: p, b: p };
   redraw();
@@ -1838,7 +1874,7 @@ function startText(p, existing) {
     draft.ay = draft.y + off * Math.cos(draft.rotation);
   } else {
     draft = {
-      text: "", font: fontFamily, size: TEXT_HEIGHT[textSize], c: penColor,
+      text: "", font: fontFamily, size: TEXT_HEIGHT[textSize], c: inkPass,
       sx: 1, sy: 1, rotation: 0, flipX: false, flipY: false, ax: p.x, ay: p.y,
     };
     placeDraft(draft);
@@ -2076,6 +2112,20 @@ document.addEventListener("keydown", (e) => {
 
 copySelectionBtn.addEventListener("click", duplicateSelection);
 
+function selectInk(index) {
+  inkPass = index;
+  for (const [pass, button] of inkButtons.entries()) {
+    button.setAttribute("aria-pressed", String(pass === index));
+  }
+}
+for (const [index, button] of inkButtons.entries()) {
+  button.addEventListener("click", () => selectInk(index));
+  inkInputs[index].addEventListener("input", () => {
+    selectInk(index);
+    redraw();
+  });
+}
+
 // ============================================================
 // Submit
 // ============================================================
@@ -2094,7 +2144,7 @@ function buildSVG(placement) {
     for (const stroke of renderPaths(s)) {
       for (const run of clipToBed(stroke.p)) {
         if (run.length < 2) continue;
-        paths.push({ points: run, color: stroke.c });
+        paths.push({ points: run, ink: stroke.c });
         for (const p of run) {
           minX = Math.min(minX, p.x); minY = Math.min(minY, p.y);
           maxX = Math.max(maxX, p.x); maxY = Math.max(maxY, p.y);
@@ -2118,7 +2168,7 @@ function buildSVG(placement) {
   }
   const scale = farthest > 0 ? center / farthest : 1;
   const num = (n) => String(Math.round(n * 100) / 100);
-  const lines = [];
+  const lines = [[], []];
   for (const path of paths) {
     const normalized = path.points.map((p) => ({
       x: center + (p.x - anchor.x) * scale,
@@ -2126,12 +2176,17 @@ function buildSVG(placement) {
     }));
     const pts = simplify(normalized, 0.1667);
     if (pts.length < 2) continue;
-    lines.push('  <polyline points="' + pts.map((p) => num(p.x) + "," + num(p.y)).join(" ") + '" fill="none" stroke="' +
-      path.color + '" stroke-width="' + num(SVG_STROKE_WIDTH) + '" stroke-linecap="round" stroke-linejoin="round"/>');
+    lines[path.ink].push('  <polyline points="' + pts.map((p) => num(p.x) + "," + num(p.y)).join(" ") + '" fill="none" stroke="' +
+      inkInputs[path.ink].value + '" stroke-width="' + num(SVG_STROKE_WIDTH) + '" stroke-linecap="round" stroke-linejoin="round"/>');
   }
-  if (!lines.length) return null;
+  const twoColors = lines.every((layer) => layer.length > 0);
+  const artwork = twoColors ? lines.map((layer, index) =>
+    '  <g data-icing-pass="' + (index + 1) + '" data-icing-color="' + inkInputs[index].value + '">\n' +
+    layer.join("\n") + "\n  </g>").join("\n") : lines.flat().join("\n");
+  if (!artwork) return null;
   return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + CANVAS_UNITS + " " + CANVAS_UNITS +
-    '" data-placement="' + placement + '">\n' + lines.join("\n") + "\n</svg>";
+    '" data-placement="' + placement + '"' + (twoColors ? ' data-icing-job="1"' : "") +
+    ">\n" + artwork + "\n</svg>";
 }
 
 submitBtn.addEventListener("click", () => {
@@ -2176,6 +2231,7 @@ submitForm.addEventListener("submit", async (event) => {
     strokes = [];
     history = ["[]"];
     resetInteraction();
+    selectInk(0);
     redraw();
     toast("Sent! Your design is in the queue.", "ok");
   } catch (err) {
